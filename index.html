@@ -20,6 +20,11 @@ button:disabled{opacity:.65}
 button:focus-visible{outline:3px solid #fff;outline-offset:2px}
 #hint{position:fixed;left:16px;right:16px;bottom:calc(28px + env(safe-area-inset-bottom));text-align:center;pointer-events:none}
 #hint span{display:inline-block;background:rgba(40,8,12,.86);padding:10px 18px;border-radius:12px}
+#v{position:fixed;inset:0;width:1px;height:1px;opacity:0;pointer-events:none}
+.full #v{width:100%;height:100%;opacity:1;object-fit:contain;background:var(--maroon)}
+#full,#back{position:fixed;width:auto;padding:0 24px;box-shadow:0 2px 12px rgba(0,0,0,.4)}
+#full{left:50%;transform:translateX(-50%);bottom:calc(28px + env(safe-area-inset-bottom))}
+#back{right:16px;top:calc(16px + env(safe-area-inset-top));min-height:44px}
 [hidden]{display:none!important}
 </style>
 </head>
@@ -34,7 +39,9 @@ button:focus-visible{outline:3px solid #fff;outline-offset:2px}
     <button id="go">கேமராவைத் திற</button>
   </div>
 </main>
-<video id="v" src="scene.mp4" playsinline webkit-playsinline preload="auto" hidden></video>
+<video id="v" src="scene-full.mp4" playsinline webkit-playsinline preload="auto"></video>
+<button id="full" hidden>முழுத்திரை</button>
+<button id="back" hidden>மூடு</button>
 <script type="importmap">
 {"imports":{"three":"./lib/three.module.min.js","three/addons/renderers/CSS3DRenderer.js":"./lib/CSS3DRenderer.js"}}
 </script>
@@ -42,15 +49,35 @@ button:focus-visible{outline:3px solid #fff;outline-offset:2px}
 const $ = id => document.getElementById(id);
 const v = $('v'), go = $('go'), msg = $('msg');
 const RATIO = 1817 / 1195;      // photo height / width
-let seen = false, timer = 0;
+let seen = false, full = false, timer = 0;
 
 function play() {
   v.play().catch(() => { v.muted = true; v.play().catch(() => {}); });
 }
 // Play once, rest on the last frame (it matches the photo), then replay.
 v.addEventListener('ended', () => {
-  timer = setTimeout(() => { if (seen) { v.currentTime = 0; play(); } }, 2000);
+  timer = setTimeout(() => { if (seen || full) { v.currentTime = 0; play(); } }, 2000);
 });
+
+// Full screen: the same video fills the phone; no need to keep aiming.
+function setFull(on) {
+  full = on;
+  document.body.classList.toggle('full', on);
+  $('back').hidden = !on;
+  $('full').hidden = on || !seen;
+  $('hint').hidden = on || seen;
+  if (on) { if (v.paused) { if (v.ended) v.currentTime = 0; play(); } }
+  else if (!seen) v.pause();
+}
+$('full').addEventListener('click', () => {
+  setFull(true);
+  try { document.documentElement.requestFullscreen?.().catch(() => {}); } catch {}
+});
+$('back').addEventListener('click', () => {
+  setFull(false);
+  if (document.fullscreenElement) document.exitFullscreen().catch(() => {});
+});
+document.addEventListener('fullscreenchange', () => { if (!document.fullscreenElement && full) setFull(false); });
 
 go.addEventListener('click', async () => {
   go.disabled = true;
@@ -66,35 +93,39 @@ go.addEventListener('click', async () => {
     const ar = new MindARThree({
       container: $('ar'), imageTargetSrc: url,
       uiLoading: 'no', uiScanning: 'no', uiError: 'no',
-      filterMinCF: 0.0001, filterBeta: 0.001, warmupTolerance: 3, missTolerance: 10
+      filterMinCF: 0.001, filterBeta: 1000, warmupTolerance: 3, missTolerance: 10
     });
     const tex = new THREE.VideoTexture(v);
     tex.minFilter = tex.magFilter = THREE.LinearFilter;
-    // The title area stays see-through, so the photo's own Tamil text shows.
+    // The video is 9:16; only the part that matches the photo is drawn on it.
     const mat = new THREE.ShaderMaterial({
       transparent: true, depthTest: false,
       uniforms: { map: { value: tex } },
       vertexShader: 'varying vec2 u;void main(){u=uv;gl_Position=projectionMatrix*modelViewMatrix*vec4(position,1.);}',
       fragmentShader: `varying vec2 u;uniform sampler2D map;
         void main(){
-          vec2 p=vec2(u.x*1195.,(1.-u.y)*1817.);
-          vec2 q=abs(p-vec2(585.,186.))-vec2(505.,130.);
-          float d=length(max(q,0.))+min(max(q.x,q.y),0.);
+          float y=(1.-u.y)*1817.;
+          vec2 p=vec2(u.x*1195.,y);
           float e=min(min(p.x,1195.-p.x),min(p.y,1817.-p.y));
-          gl_FragColor=vec4(texture2D(map,u).rgb,smoothstep(0.,26.,d)*smoothstep(0.,8.,e));
+          vec2 t=vec2(u.x,1.-(y+190.)/2124.44);
+          gl_FragColor=vec4(texture2D(map,t).rgb,smoothstep(0.,8.,e));
         }`
     });
     const anchor = ar.addAnchor(0);
     anchor.group.add(new THREE.Mesh(new THREE.PlaneGeometry(1, RATIO), mat));
     anchor.onTargetFound = () => {
       seen = true; $('hint').hidden = true; clearTimeout(timer);
+      $('full').hidden = full;
+      if (full && !v.ended) return;
       if (v.ended) v.currentTime = 0;
       play();
     };
-    anchor.onTargetLost = () => { seen = false; clearTimeout(timer); v.pause(); $('hint').hidden = false; };
+    anchor.onTargetLost = () => {
+      seen = false; if (full) return;
+      $('full').hidden = true; clearTimeout(timer); v.pause(); $('hint').hidden = false; };
     await ar.start();
     $('home').hidden = true;
-    $('hint').hidden = seen;
+    $('hint').hidden = seen || full;
     ar.renderer.setAnimationLoop(() => ar.renderer.render(ar.scene, ar.camera));
   } catch (e) {
     console.error('AR start failed', e);
