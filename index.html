@@ -1,0 +1,109 @@
+<!DOCTYPE html>
+<html lang="ta">
+<head>
+<meta charset="utf-8">
+<title>காட்சி 1 AR</title>
+<meta name="claude:search" content="An augmented reality viewer. The person taps start, allows the camera and points the phone at the printed palace picture; the picture then comes alive with a short video playing on top of it.">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<style>
+:root{--maroon:#5a0f16;--gold:#f3c55b;--cream:#fff3d6}
+*{box-sizing:border-box}
+html,body{margin:0;height:100%;background:#1d0709;color:var(--cream);font:17px/1.5 "Noto Sans Tamil",system-ui,sans-serif;overflow:hidden}
+#ar{position:fixed;inset:0;overflow:hidden}
+#home{position:fixed;inset:0;display:flex;flex-direction:column;background:var(--maroon)}
+#home img{flex:1;min-height:0;width:100%;object-fit:cover;object-position:50% 35%}
+#home div{padding:22px 22px calc(26px + env(safe-area-inset-bottom));max-width:560px;width:100%;margin:auto}
+h1{margin:0 0 6px;font-size:32px;line-height:1.15}
+p{margin:0 0 18px}
+button{font:inherit;font-weight:700;border:0;border-radius:12px;min-height:54px;width:100%;background:var(--gold);color:#35080c}
+button:disabled{opacity:.65}
+button:focus-visible{outline:3px solid #fff;outline-offset:2px}
+#hint{position:fixed;left:16px;right:16px;bottom:calc(28px + env(safe-area-inset-bottom));text-align:center;pointer-events:none}
+#hint span{display:inline-block;background:rgba(40,8,12,.86);padding:10px 18px;border-radius:12px}
+[hidden]{display:none!important}
+</style>
+</head>
+<body>
+<div id="ar"></div>
+<div id="hint" hidden><span>படத்தின் மேல் கேமராவைக் காட்டுங்கள்</span></div>
+<main id="home">
+  <img src="poster.jpg" alt="அரண்மனை முற்றத்தில் அக்பரும், வெள்ளைக் குதிரையில் வரும் சலீமும்">
+  <div>
+    <h1>காட்சி – 1</h1>
+    <p id="msg">கேமராவை அனுமதித்து, படத்தின் மேல் காட்டுங்கள். காட்சி உயிர் பெறும்.</p>
+    <button id="go">கேமராவைத் திற</button>
+  </div>
+</main>
+<video id="v" src="scene.mp4" playsinline webkit-playsinline preload="auto" hidden></video>
+<script type="importmap">
+{"imports":{"three":"./lib/three.module.min.js","three/addons/renderers/CSS3DRenderer.js":"./lib/CSS3DRenderer.js"}}
+</script>
+<script type="module">
+const $ = id => document.getElementById(id);
+const v = $('v'), go = $('go'), msg = $('msg');
+const RATIO = 1817 / 1195;      // photo height / width
+let seen = false, timer = 0;
+
+function play() {
+  v.play().catch(() => { v.muted = true; v.play().catch(() => {}); });
+}
+// Play once, rest on the last frame (it matches the photo), then replay.
+v.addEventListener('ended', () => {
+  timer = setTimeout(() => { if (seen) { v.currentTime = 0; play(); } }, 2000);
+});
+
+go.addEventListener('click', async () => {
+  go.disabled = true;
+  go.textContent = 'தயாராகிறது…';
+  // Unlock sound while we still have the tap.
+  v.play().then(() => { if (!seen) { v.pause(); v.currentTime = 0; } }).catch(() => {});
+  try {
+    const THREE = await import('three');
+    const { MindARThree } = await import('./lib/mindar-image-three.prod.js');
+    const { default: b64 } = await import('./target.js');
+    const bytes = Uint8Array.from(atob(b64), c => c.charCodeAt(0));
+    const url = URL.createObjectURL(new Blob([bytes]));
+    const ar = new MindARThree({
+      container: $('ar'), imageTargetSrc: url,
+      uiLoading: 'no', uiScanning: 'no', uiError: 'no',
+      filterMinCF: 0.0001, filterBeta: 0.001, warmupTolerance: 3, missTolerance: 10
+    });
+    const tex = new THREE.VideoTexture(v);
+    tex.minFilter = tex.magFilter = THREE.LinearFilter;
+    // The title area stays see-through, so the photo's own Tamil text shows.
+    const mat = new THREE.ShaderMaterial({
+      transparent: true, depthTest: false,
+      uniforms: { map: { value: tex } },
+      vertexShader: 'varying vec2 u;void main(){u=uv;gl_Position=projectionMatrix*modelViewMatrix*vec4(position,1.);}',
+      fragmentShader: `varying vec2 u;uniform sampler2D map;
+        void main(){
+          vec2 p=vec2(u.x*1195.,(1.-u.y)*1817.);
+          vec2 q=abs(p-vec2(585.,186.))-vec2(505.,130.);
+          float d=length(max(q,0.))+min(max(q.x,q.y),0.);
+          float e=min(min(p.x,1195.-p.x),min(p.y,1817.-p.y));
+          gl_FragColor=vec4(texture2D(map,u).rgb,smoothstep(0.,26.,d)*smoothstep(0.,8.,e));
+        }`
+    });
+    const anchor = ar.addAnchor(0);
+    anchor.group.add(new THREE.Mesh(new THREE.PlaneGeometry(1, RATIO), mat));
+    anchor.onTargetFound = () => {
+      seen = true; $('hint').hidden = true; clearTimeout(timer);
+      if (v.ended) v.currentTime = 0;
+      play();
+    };
+    anchor.onTargetLost = () => { seen = false; clearTimeout(timer); v.pause(); $('hint').hidden = false; };
+    await ar.start();
+    $('home').hidden = true;
+    $('hint').hidden = seen;
+    ar.renderer.setAnimationLoop(() => ar.renderer.render(ar.scene, ar.camera));
+  } catch (e) {
+    console.error('AR start failed', e);
+    $('ar').replaceChildren();
+    msg.textContent = 'கேமரா திறக்கவில்லை. இந்த link-ஐ Chrome அல்லது Safari-ல் திறந்து, கேமராவுக்கு Allow கொடுங்கள்.';
+    go.disabled = false;
+    go.textContent = 'மீண்டும் முயற்சி செய்';
+  }
+});
+</script>
+</body>
+</html>
